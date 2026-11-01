@@ -55,9 +55,24 @@ launch signature decides; identity is server-assessed with history
 
 ## Status
 
-- 🟡 Read payload: wire is encrypted (opaque); 🟢 **via the oracle** — full decrypted profile per device
-- ⚪ Tamper with payload: not exercised — server-decrypted + server cross-checks make naive tampering visible
-- 🔴 Mint token: `device_id` is server-assessed with history; client cannot mint trusted identity
+- 🟢 Read payload: **client obfuscation fully broken** — 47-module string table decoded, beacon URL template + `td_6l` XOR key recovered, `td_3F` encoder inverted (round-trip verified); wire readable/mintable
+- 🟢 Tamper with payload: `td_3F` is a reversible XOR (key = session id) — encode any payload yourself
+- 🔴 Mint token: `device_id` is server-assessed with graph history; client can't mint trusted identity — the server-side device graph is the real moat
+
+## Deep break (client obfuscation)
+
+`THREATMETRIX_BREAK_2026_11_01.md` — the full client-side break. We decoded
+all 47 string-table modules (wire params, WASM murmur3 exports, SID ECDSA
+signing scheme, worker protocol, canvas/WebGL shaders), recovered the beacon
+URL template and body XOR key, and inverted the `td_3F` encoder:
+
+```
+wire = hex( (len(payload) + "&" + payload) XOR (key[i%len] & 10) ) → base64url
+```
+
+Round-trip verified with `scripts/tmx-break.py`. **The client obfuscation is a
+reversible XOR — but the server-side device graph + signed SID is what keeps
+TMX strong.**
 
 ## Files
 
