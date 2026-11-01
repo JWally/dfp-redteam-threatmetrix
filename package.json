@@ -1,0 +1,9 @@
+{
+  "name": "dfp-redteam-threatmetrix",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ThreatMetrix (LexisNexis Risk Solutions) device-fingerprinting assessment: encrypted GET-beacon client (g.aa.online-metrix.net, tmx_guid), full decrypted profile via session-data oracle (device_id, crypto/fuzzy IDs, lie_count, anomalies, IP class, timezone), headless-vs-clean differential (authorized own-stack, read-only, 2026-11-01)",
+  "scripts": {},
+  "dependencies": {}
+}
