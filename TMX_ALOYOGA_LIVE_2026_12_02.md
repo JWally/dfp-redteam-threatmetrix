@@ -52,6 +52,40 @@ is a **hex-wrapped, XOR/rotate-obfuscated key=value profile**:
   shifts) still requires the full module context.
 - `jf=<hex>` query params on hops carry the same XOR'd fragment flavor.
 
+## What TMX captures and sends — the decoded inventory
+
+Cross-referencing the **prior break's 47-module table** (wire param names) with
+the **aloyoga check.js engine's own collectors** (probe code) gives the full
+capture-and-send list, confirmed live on alo:
+
+| Wire param(s) | Captured signal | Proof in aloyoga check.js |
+|---|---|---|
+| `f`, `af`, `sxy`, `dpr`, `pl`, `ph`, `mt`, `mn`, `c`, `z`, `scd` | Screen geometry: `(1920·1080)/(screen.width·dpr·height)` normalized size class, `devicePixelRatio`, `screen.width/height/availWidth/availHeight`, `innerWidth/Height`, `outerWidth/Height`, `colorDepth` | `td_ey=(1920*1080)/(screen.width*devicePixelRatio*screen.height)`; `td_UO += … + screen.colorDepth`; avail/inner/outer chain |
+| `uah` | **UA Client Hints** (high-entropy): `userAgentData.brands[]`, `.mobile`, `.platformVersion` (+ iOS≥13 version parse) | `td_zy.brands = navigator.userAgentData.brands; …platformVersion.split(".")` |
+| `ex4` | **WebGL/GPU fingerprint**: `getParameter(VERSION)`, `SHADING_LANGUAGE_VERSION`, renderer string chain, GPU-rendered `toDataURL` readback via `drawArrays` | `td_EY += gl.getParameter(gl.VERSION); …drawArrays(…); toDataURL()` |
+| `ex5` | **Canvas renderer hash**: deterministic `toDataURL()` of a programmatic draw | `var td_PT = td_VC.toDataURL(…)` after draw calls |
+| `lh`, `hh` | **Timing probes**: `performance.now`, `Date.now` fallback, sub-ms precision | `typeof performance.now`, `Date.now` fallback branches |
+| `medh`, `nmdt`, `nmtp` | **Media device enumeration**: `navigator.mediaDevices.enumerateDevices()` → camera/mic/speaker list | `navigator.mediaDevices.enumerateDevices().then(td_If, td_aK)` |
+| fonts (key `&f`/`ex` block) | **Installed-font probing**: `document.fonts.check('<font>')` per candidate | `document.fonts.check(td_3D.tdz_10eb98…td_f(195,6))` |
+| `jac`, `bbv`, `je`, `rsh`, `rev` | **JS/behavior flags**: event-listener presence, JS object checks, page revision, GET-method marker | `&jac=1&bbv=3&je=&rsh=1&je=GET` template from table decode |
+| `ndm`, `nhc`, `nmtp`, `mdh` | Storage/persisted flags, media-device header | table: `ndm=&nmtp=string`; `medh=` |
+| `tdid` / crypto id | **Device crypto identity**: `web:ecdsa` / `ECDSA P-256` / `RSASSA-PKCS1-v1_5` — the signed device id (matches prior oracle `crypto_browser_id` EC key) | table: `tmx-db tmx-sid tmx-sid1 … web:ecdsa ECDSA P-256 RSASSA-PKCS1` |
+| `jf`, `jb`, `lsb`, `lsa`, `la_old` | link-safety/legacy flags in the URL tail | table: `la_old=&jf=lsb=&jb=lsa=` |
+| events (`ex3`) | `pagehide`, `onpagehide`, and JS event-string table (what triggers reprofiling) | table `tdz_236d5…` decoded |
+
+**Wire serialization:** collectors concatenate into one string
+(`td_UO += <sep> + <value>` for size-class, colorDepth, etc.), which is the
+XOR/rotate-obfuscated ~420-byte fragment shipped as the data-hop token
+(`<3<,skdUrfd=…` stable obfuscated field names map to this same set) — plus
+the 1×1 PNG beacon on the org-specific `.g.aa` host confirms the hit
+server-side.
+
+So: **yes — we know what TMX captures and sends on alo.** Screen/DPR
+geometry, high-entropy UA client hints, WebGL+canvas GPU fingerprints,
+media-device enumeration, font probing, rich timing, behavior flags, cookie
+flags, plus the ECDSA-signed crypto device id — all mapped from param name →
+collector code in the live engine.
+
 ## Tamper / replay
 
 - **Replay a captured profile token → 400 Bad Request.** The data-hop path +
