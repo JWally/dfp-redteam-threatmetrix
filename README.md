@@ -3,8 +3,10 @@
 Device-fingerprinting assessment of **ThreatMetrix** — the legacy
 industry-reference device-intel engine — as embedded inside a commercial fraud
 product's client bundle. Authorized, own-stack test deployment, read-only.
+**Also assessed live on aloyoga.com via Signifyd (2026-12-02).**
 
-Full detail: [THREATMETRIX_ASSESSMENT_2026_11_01.md](THREATMETRIX_ASSESSMENT_2026_11_01.md)
+Full detail: [THREATMETRIX_ASSESSMENT_2026_11_01.md](THREATMETRIX_ASSESSMENT_2026_11_01.md) ·
+[Live on Alo Yoga (2026-12-02)](TMX_ALOYOGA_LIVE_2026_12_02.md)
 
 ---
 
