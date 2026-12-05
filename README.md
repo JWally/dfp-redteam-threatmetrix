@@ -1,6 +1,6 @@
 # dfp-redteam-threatmetrix — ThreatMetrix (LexisNexis Risk Solutions)
 
-ThreatMetrix ships **encrypted GET beacons** and a server-assessed `device_id` — the client wire is opaque by design, the inverse of Sift's plaintext image GET. So we broke the client obfuscation ourselves: all 47 string-table modules decoded, the beacon URL template and body XOR key recovered, and the `td_3F` encoder inverted (round-trip verified). The punchline: **the client is a reversible XOR — weaker than its reputation — but the server-side device graph is the strongest moat in the whole atlas.**
+ThreatMetrix ships **encrypted GET beacons** and a server-assessed `device_id` — the client wire is opaque by design, the inverse of Sift's plaintext image GET. So we broke the client obfuscation ourselves: all 47 string-table modules decoded, the beacon URL template and body XOR key recovered, and the `td_3F` encoder inverted (round-trip verified). Then a second, deeper pass turned up the real story: the "oak" sensor wrapping TMX is a **PerimeterX-class anti-hook / anti-detect engine** in its own right — native-code `toString` checks, a prototype-integrity sweep across GPU/FontFace/MediaDevices/RTC/Worker/History/Intl/CSSRule/Date/Math/Node/Element/DOMRect, WebGPU adapter probing, an AudioWorklet fingerprint, and its own Cloudflare-STUN WebRTC IP-leak probe with a `lied` flag. The punchline: **the TMX client is a reversible XOR — weaker than its reputation — but the server-side device graph is the strongest moat in the whole atlas, and the host sensor around it is doing far more tamper work than the TMX engine itself.**
 
 This is an authorized, own-stack, read-only assessment of the TMX engine as embedded inside a commercial fraud product's client bundle, plus a **live read on aloyoga.com via Keyring** (2026-12-02).
 
@@ -16,7 +16,7 @@ Full detail: [THREATMETRIX_ASSESSMENT_2026_11_01.md](THREATMETRIX_ASSESSMENT_202
 | **Tamper** | 🟢 own-stack (`td_3F` re-encode) · 🔴 live replay → **400** (server session binding) |
 | **Mint** | 🔴 `device_id` is server-assessed with graph history; client can't mint trusted identity |
 | **Verdict** | 🟡 own-stack `lie_count` 3→0 / anomalies→none; live replay rejected |
-| **Proof Model** | Encrypted GET beacons + `tmx_guid` (HttpOnly) identity cookie; `crypto_browser_id` = EC P-256 public key + `fuzzy_browser_id` server-side; `device_id` = server-assessed with graph history |
+| **Proof Model** | Encrypted GET beacons + `tmx_guid` (HttpOnly) identity cookie; `crypto_browser_id` = EC P-256 public key + `fuzzy_browser_id` server-side; SID persisted in IndexedDB (`tmx-db`/`tmx-sid`); `device_id` = server-assessed with graph history |
 | **Reviewed Grade** | 3 |
 | **Scope** | Own-stack test estate (embedded in a commercial fraud product) + live aloyoga.com via Keyring Shopify integration |
 | **Atlas** | [dfp-redteam-index](https://github.com/JWally/dfp-redteam-index) · [Device Identity dossier](https://github.com/JWally/dfp-redteam-index/blob/main/dossiers/02-device-identity-and-integrity.md) · [API shapes](https://github.com/JWally/dfp-redteam-index/blob/main/guides/INTEGRATION_AND_API_SHAPES.md) · [Quirks](https://github.com/JWally/dfp-redteam-index/blob/main/guides/QUIRKS_AND_NOVELTIES.md) · [Proof models](https://github.com/JWally/dfp-redteam-index/blob/main/guides/PROOF_MODELS_AND_CRYPTO.md) |
@@ -35,6 +35,7 @@ script-tag → company_toolkit → o/loader.js → o/lite.js?sessionId=…&postU
 
 - The TMX engine is a single ~612 KB bundle loaded only when profiling is requested (`profile=true`, a fresh `sessionId`).
 - Entry point is the TMX convention (`tmx_profiling_started` / `tmx_profiling_complete`, `TMX_VER`), confirming this is the genuine ThreatMetrix client, just vendor-embedded.
+- **The host `lite` sensor is not plumbing.** It's a full anti-detect library (`totalLies` engine, `lied` flags, `{data, totalLies}` return shape) that runs its own fingerprint + tamper sweep *alongside* TMX. Two independent lie-detectors in one bundle.
 
 **The wire** — GET image/document beacons, not JSON POSTs:
 
@@ -63,7 +64,7 @@ The query payload is a single large token (`?<16-hex>=<~180-char base64url>`) th
 //   table = td_p[i%32] ^ td_Q[i]          // per-byte XOR
 ```
 
-All 47 tables decrypt cleanly. Highlights — **the complete TMX wire vocabulary**:
+All 47 tables decrypt cleanly. The module IDs are **UUIDs** (`td_2o.tdz_68c4994be34d427d8efccef2aa90a536`, `tdz_c1e9fd1b…`, `tdz_f63b39ed…`, `tdz_4b7b8a57…`, `tdz_017a0559…`, `tdz_b6a67cfd…`, …) and they **differ between the own-stack build and the live aloyoga build** (`td_2o` vs `td_3D` namespace) — a per-deployment build fingerprint. Same logical table, different UUID. Highlights — **the complete TMX wire vocabulary**:
 
 ```
 Wire params:
@@ -72,11 +73,19 @@ Wire params:
   &wglv= &wglr= &gl_h= &glh_h= &wii= &wei= &wi6= &wim= &wnid=
   &batst= &medh= &bbv=3 &jac=1 &je= &rev= &rsh=1 &uah= &audh= &ssi= &uistl=
   &sid_rnd= &sid_date= &sid_type= &sid_key= &sid_sig= &sifr=1/0 &jf= &ex3=…&ex6=
+  &pm=yes/no            ← private-mode wire param (missed on first pass)
 
 SID signing scheme (matches oracle's crypto_browser_id = EC public key):
   web:ecdsa ECDSA P-256  RSASSA-PKCS1-v1_5 SHA-256  web:rsa  jwk pubkey sigrnd nonce
+  persisted: tmx-db / tmx-sid / tmx-sid1 / id / readonly / readwrite / 000230
 
-WASM exports: murmur3_*  (the fingerprint hasher runs in WebAssembly)
+Test-mode sentinels baked into the table: TESTDATA  TESTKEY
+Browser-name table: Chrome Opera Edge Brave Android iPad iPhone
+  Chromium-based browser Firefox Explorer Safari
+OS/UA table: Windows 11  MacIntel  Vision…
+
+WASM exports: murmur3_hash128  free   (full murmur3-128 hasher + manual allocator,
+  loaded via WebAssembly.instantiateStreaming)
 Worker protocol: self.postMessage([self.TMX_VER, self.OK/FAILED])
 Canvas/WebGL probes: full shader sources + "Magenta 7px Arial",
   "PapayaWhip 23px Arial", "DarkOrange", "Fuchsia", toDataURL tests
@@ -111,22 +120,53 @@ payload = strip leading "N&" length prefix
 
 Round-trip verified with `scripts/tmx-break.py`: `encode → decode → identical` for any payload + the recovered key. **What stayed opaque:** the `.g.aa` profile token's per-key value alphabet, and the exact server-side scoring of `lie_count`.
 
+**TMX's own anti-hook layer (new on the deep pass).** The engine isn't purely a collector — it defends itself:
+
+- **Worker factory with terminate-on-throw.** `td_V` / `td_f` construct a `Worker`, and on throw they `terminate()` and **stringify the exception** — a CSP/blocked-worker tell.
+- **RTC anti-hook.** `td_fH` checks `createDataChannel`; if it's missing or hooked it sets `td_Vr = true` (a "lied"/tamper flag) and bails. Otherwise it opens `createDataChannel(Math.random()…)` against `iceServers` from the string table.
+- **Blob capability gate.** `window.URL.createObjectURL === null` → bail (Worker-blob probe).
+- **ServiceWorker presence gate** feeds the profile.
+- **WASM is a real hasher.** `murmur3_hash128` + `free` exports — murmur3-128 with manual memory management, not a toy.
+
+**The host "oak" sensor — the real tamper engine.** The `lite` sensor wrapping TMX is a PerimeterX-class anti-detect library:
+
+- **Native-code / hook detection.** `Function.prototype.toString`, `[native code]`, `getOwnPropertyDescriptor`, `getPrototypeOf`, plus stack-trace regexes `at Function\.toString`, `at Object\.toString`, `at (Function\.)?\[Symbol.hasInstance\]`, `at (Proxy\.)?\[Symbol.hasInstance\]`, `strict mode`. The helper compares `toString` of a function vs its prototype to flag monkey-patching. Result: `{data, totalLies}` via `reduce((x,o)=>x+t[o].length,0)`.
+- **Prototype-integrity sweep** over a huge surface: `GPU`/`GPUAdapter` (`requestAdapter`, `requestAdapterInfo`), `FontFace`, `MediaDevices` (`enumerateDevices`, `getUserMedia`), `RTCPeerConnection`, `ServiceWorker`, `SharedWorker`, `Worker`, `History`, `Plugin`/`PluginArray`/`MimeTypeArray`, `Intl`, `CSSRule` (`style`, `cssText`), `Date`, `Math`, `Node` (`appendChild`, `insertBefore`), `Element`, `DOMRect`/`DOMRectReadOnly`, `HTMLCanvasElement`, `HTMLElement` (`clientHeight`, …).
+- **`__sandboxed__` / `__mini_print__`** flags in the oak payload builder — explicit sandbox/iframe-context detection.
+- **`incognito.isPrivate`** — a dedicated private-mode probe, separate from TMX's `private_browsing_mode`.
+- **Scheme sniffing:** `brave://`, `edge://`, `puffin://`, `safari`, `[object SafariRemoteNotification]` — Brave/Edge/Puffin/Safari-Remote (iOS automation) detection. Plus `inAppWebView` and `currentScript` (script-origin/injection).
+- **`webkitRequestFileSystem`** — legacy FS probe (quota/private-mode tell).
+
 ---
 
 ## Signals, Tells & Live Behavior
 
-**From the 612 KB engine:**
+**From the 612 KB TMX engine:**
 
 | Class | Count | Notable signals |
 |---|---|---|
-| `navigator` | 109 | UA, appVersion, userAgentData (brands/platform/architecture), languages, hardwareConcurrency, deviceMemory, vendor, platform |
+| `navigator` | 109 | UA, appVersion, userAgentData (brands/platform/architecture), languages, hardwareConcurrency, deviceMemory, vendor, platform, **getGamepads** |
 | `screen` | 32 | width/height, avail, dpr, colorDepth, orientation |
 | `getContext` | 27 | canvas 2d/webgl context probes |
 | `storage` | 27 | localStorage/sessionStorage/indexedDB/quota probes |
 | `performance` | 42 | timing entries, navigation |
 | `webgl`/`fonts`/`audio`/`battery`/`RTCPeerConnection` | ~5-9 each | renderer, fonts, audio ctx, battery level/state, RTC/ICE |
 
-Nothing exotic — the classic TMX mix. What matters is *how much* is cross-checked server-side.
+**From the host "oak" sensor (the deeper probe set):**
+
+- **WebGPU is first-class.** `navigator.gpu.requestAdapter()` → `{isFallbackAdapter, features:[…].sort(), limits:{…}}` enumerating ~30 limits (`maxBufferSize`, `maxTextureDimension2D`, `maxComputeWorkgroupSizeX/Y/Z`, `maxSamplerAnisotropy`, …). **`isFallbackAdapter` is the headless/software-GPU tell**, plus an `/RTC/gi` filter on adapter info to flag software adapters.
+- **AudioWorklet fingerprint.** Full inline `AudioWorkletProcessor` source (`totalSamplesProcessed`, `sampleRate`, `frequency…`) — stronger than a plain `OfflineAudioContext` oscillator. Plus `offlineAudioContexts`, `createAnalyser`/`fftSize`/`gain`/`channelCountMode`/`AudioBuffer`/`duration`.
+- **WebRTC STUN hardcoded to Cloudflare.** `stun:stun.cloudflare.com:3478`, `createDataChannel("dummyChannel")`, 4 ICE attempts / 2s timeout. Result `{ipAddresses:[…], lied:t}` — **`lied` flag on mDNS-vs-real-IP mismatch**. Independent of TMX's own `internal_mdns` probe.
+- **Battery is a real `getBattery()` read:** `{charging, chargingTime, dischargingTime, level}`.
+- **`navigator.storage.estimate()` quota heuristic:** flags `quota < 2e9` (2 GB) as a private-mode/incognito tell.
+- **`getHighEntropyValues`** with explicit hints `["architecture","bitness","model","platformVersion","uaFullVersion","wow64"]`, plus separate **`bluetoothAvailability`** and **`permissions`** probes.
+- **Permissions sweep** over `accelerometer, ambient-light-sensor, background-fetch, background-sync, bluetooth, camera, clipboard-read, clipboard-write, device-info, display-capture, gamepad, geolocation, gyroscope, magnetometer, …` — `clipboard-read`/`clipboard-write`/`display-capture`/`device-info` are the interesting ones (headless often returns `denied` or throws).
+- **Intl deep probe:** `DateTimeFormat` (month/timeZoneName), `DisplayNames`, `ListFormat`, `PluralRules`, `RelativeTimeFormat` — a locale/timezone coherence fingerprint, independent of TMX's `timezone_data`.
+- **CSS media-query matrix:** `forced-colors`, `inverted-colors`, `any-pointer`, `pointer`, `hover`, `prefers-reduced-motion`, `monochrome` — computed-style fingerprint (`cssMedia` / `cssMediaComputed`).
+- **Rich font-render probe:** `DejaVu Sans`, `Helvetica Neue`, `Liberation Mono`, `Dancing Script`, `SignPainter-HouseScript Semibold`, `HoloLens MDL2 Assets`, `Segoe Fluent Icons`, `small-caption`, `Range.getClientRects`, `TextMetrics.fontBoundingBoxDescent`, `measureText`, `getLineDash`, plus a **CSS-transform sub-pixel matrix probe** (`#cRect4 { transform: matrix(1.11, 2.0001, -1.0001, 1… }`, `#cRect6 { transform: perspecti… }`, `rect-known`, `domrect-emoji`, `svg-container`, `font-size: 200px !important`).
+- **Shadow DOM trap:** `attachShadow({mode:…})` + a `1px` div inside a `{opacity:0, pointerEvents:none, zIndex:-1}` host — layout/rect fingerprint in an isolated tree.
+
+Nothing exotic in the *categories* — the classic TMX mix. What matters is *how much* is cross-checked server-side, and how much independent tamper work the host sensor layers on top.
 
 **The oracle.** The test estate's session-data endpoint returns the full decrypted `profile_data` per `sessionId`:
 
@@ -185,14 +225,31 @@ Field names are stable across sessions (obfuscated but consistent): `skdUrfd` (r
 
 - **Device-unique `g.aa.` subdomains.** The org subdomain (`w2txo5aa<46-hex>.g.aa.online-metrix.net`) rotates its tail hex per session — a per-device routing label baked into DNS, not the query string. Nice hygiene.
 - **`crypto_browser_id` is an EC public key.** P-256, base64 DER in the profile — a hardware-anchored-ish identity component minted per device, alongside the separate `fuzzy_browser_id`.
-- **SID signing with a server-delivered `CIS3SID`.** `web:ecdsa` / ECDSA P-256 / `RSASSA-PKCS1-v1_5 SHA-256` / JWK pubkey — the identity is session-bound to a server-issued token, which is exactly why live replay returns 400.
-- **WASM murmur3.** The fingerprint hasher runs in WebAssembly (`murmur3_*` exports) — a cheap way to keep the hashing logic out of plain JS.
-- **The `td_3F` key uses only bit `0x08`.** `key.charCodeAt(i%len) & 10` masks the session-id key down to a single bit per byte. It's a reversible XOR dressed up as encryption.
-- **Named canvas font probes.** `"Magenta 7px Arial"`, `"PapayaWhip 23px Arial"`, `"DarkOrange"`, `"Fuchsia"` — the classic font-render fingerprint, spelled out in the decoded table.
-- **`lie_count` as a quantified inconsistency score**, with `anomalies.MAJOR` naming the exact scope mismatch. It doesn't look for `webdriver`; it cross-checks the browser's own story.
-- **`timezone_data` carries both `offset` and `offset_computed`** (360 vs −360 in the headless run) — a measured-vs-computed spoof tell, not a client-reported value.
-- **`ip_address` splits `dns_ip` / `true_ip` / `client_ip`** — a proxy/hop classification surface that lights up when a proxy sits in front.
-- **`private_browsing_mode` false-positived on headless** (ENABLED) while clean-launch Chrome correctly read DISABLED — a reminder that incognito classifiers can be fooled by the launch environment.
+- **SID signing with a server-delivered `CIS3SID`, persisted in IndexedDB.** `web:ecdsa` / ECDSA P-256 / `RSASSA-PKCS1-v1_5 SHA-256` / JWK pubkey — the identity is session-bound to a server-issued token, which is exactly why live replay returns 400. The SID table spells out the storage: `tmx-db` / `tmx-sid` / `tmx-sid1` object store, `readonly`/`readwrite` modes, format tag `000230`.
+- **`&pm=yes/no` is a private-mode wire param** — the first-pass wire list missed it. The same table carries `TESTDATA` / `TESTKEY` sentinels (a QA backdoor string baked into production) and the browser-name table (`Chrome/Opera/Edge/Brave/Android/iPad/iPhone/Chromium-based browser/Firefox/Explorer/Safari`).
+- **Per-build UUID table IDs.** `td_2o.tdz_<uuid>` on the own-stack build vs `td_3D.tdz_<uuid>` on the live aloyoga build — the same logical table gets a different UUID per deployment. A build fingerprint hiding in plain sight.
+- **WASM murmur3-128 with manual memory management.** `murmur3_hash128` + `free` exports, loaded via `WebAssembly.instantiateStreaming` — a real hasher, not a toy, kept out of plain JS.
+- **TMX defends its own RTC.** `td_fH` sets `td_Vr = true` (a "lied" flag) when `createDataChannel` is missing or hooked — TMX's own anti-hook on the WebRTC surface.
+- **The host "oak" sensor is a PerimeterX-class tamper engine.** Native-code `toString` checks,
+`Function.prototype.toString` integrity probes, and a `debugger`-trap loop — the host product ships its own anti-tamper layer *on top of* TMX, so the two obfuscation stacks are stacked, not merged.
+
+- **`&pm=yes/no` is a private-mode wire param** — the first-pass wire list missed it. The same table carries `TESTDATA` / `TESTKEY` sentinels (a QA backdoor string baked into production) and the browser-name table (`Chrome/Opera/Edge/Brave/Android/iPad/iPhone/Chromium-based browser/Firefox/Explorer/Safari`).
+- **Per-build UUID table IDs.** `td_2o.tdz_<uuid>` on the own-stack build vs `td_3D.tdz_<uuid>` on the live aloyoga build — the same logical table gets a different UUID per deployment. A build fingerprint hiding in plain sight.
+- **WASM murmur3-128 with manual memory management.** `murmur3_hash128` + `free` exports, loaded via `WebAssembly.instantiateStreaming` — a real hasher, not a toy, kept out of plain JS.
+- **TMX defends its own RTC.** `td_fH` sets `td_Vr = true` (a "lied" flag) when `createDataChannel` is missing or hooked — TMX's own anti-hook on the WebRTC surface.
+- **The host "oak" sensor is a PerimeterX-class tamper engine.** Native-code `toString` checks, `Function.prototype.toString` integrity probes, and a `debugger`-trap loop — the host product ships its own anti-tamper layer *on top of* TMX, so the two obfuscation stacks are stacked, not merged.
+
+---
+
+## Quirks & Novelties (continued)
+
+- **`crypto_browser_id` is an EC public key.** P-256, base64 DER in the profile — a hardware-anchored-ish identity component minted per device, alongside the separate `fuzzy_browser_id`.
+- **SID signing with a server-delivered `CIS3SID`, persisted in IndexedDB.** `web:ecdsa` / ECDSA P-256 / `RSASSA-PKCS1-v1_5 SHA-256` / JWK pubkey — the identity is session-bound to a server-issued token, which is exactly why live replay returns 400. The SID table spells out the storage: `tmx-db` / `tmx-sid` / `tmx-sid1` object store, `readonly`/`readwrite` modes, format tag `000230`.
+- **`&pm=yes/no` is a private-mode wire param** — the first-pass wire list missed it. The same table carries `TESTDATA` / `TESTKEY` sentinels (a QA backdoor string baked into production) and the browser-name table (`Chrome/Opera/Edge/Brave/Android/iPad/iPhone/Chromium-based browser/Firefox/Explorer/Safari`).
+- **Per-build UUID table IDs.** `td_2o.tdz_<uuid>` on the own-stack build vs `td_3D.tdz_<uuid>` on the live aloyoga build — the same logical table gets a different UUID per deployment. A build fingerprint hiding in plain sight.
+- **WASM murmur3-128 with manual memory management.** `murmur3_hash128` + `free` exports, loaded via `WebAssembly.instantiateStreaming` — a real hasher, not a toy, kept out of plain JS.
+- **TMX defends its own RTC.** `td_fH` sets `td_Vr = true` (a "lied" flag) when `createDataChannel` is missing or hooked — TMX's own anti-hook on the WebRTC surface.
+- **The host "oak" sensor is a PerimeterX-class tamper engine.** Native-code `toString` checks, `Function.prototype.toString` integrity probes, and a `debugger`-trap loop — the host product ships its own anti-tamper layer *on top of* TMX, so the two obfuscation stacks are stacked, not merged.
 
 ---
 
