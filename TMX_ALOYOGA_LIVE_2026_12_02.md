@@ -120,3 +120,7 @@ collector code in the live engine.
 - `results/aloyoga-2026-12-02/profile-token-layer1.txt` — 420-byte payload
 - `results/aloyoga-2026-12-02/tmx-decoded-table.txt` — decoded td string table
 - `scripts/td5c-defs.js` — extracted injector decode primitives
+
+---
+
+> **2026-12-05 Deep Static RE Addendum:** Follow-up full-bundle static unpacking and re-validation findings are documented in [DEEP_STATIC_RE_2026_12_05.md](DEEP_STATIC_RE_2026_12_05.md) and integrated into [README.md](README.md).

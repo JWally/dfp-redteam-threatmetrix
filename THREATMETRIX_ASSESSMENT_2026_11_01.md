@@ -182,3 +182,7 @@ client-side price of admission is genuinely higher than the SDK-batch vendors.
 
 > Test-host / ingest names are redacted as placeholders (`<TEST_HOST>`,
 > `<INGEST_HOST>`, `<INGEST_DOMAIN>`) per request.
+
+---
+
+> **2026-12-05 Deep Static RE Addendum:** Follow-up full-bundle static unpacking and re-validation findings are documented in [DEEP_STATIC_RE_2026_12_05.md](DEEP_STATIC_RE_2026_12_05.md) and integrated into [README.md](README.md).

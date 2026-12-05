@@ -360,3 +360,4 @@ Round-trip verified with `scripts/tmx-break.py`.
 **Scope & caveats.** Own-stack oracle read is 🟢; **live aloyoga read is partial** (structure + field stability; value alphabet not fully inverted). Tamper on own stack was a local re-encode; **live tamper → not accepted (400)**. Mint is **not possible** (server issues `CIS3SID` + state). TMX is exercised here as embedded inside Keyring's Shopify integration — the `<keyring-img-cdn>` host is a Keyring CDN property, not a TMX component.
 
 > Test-host / ingest names redacted as placeholders (`<TEST_HOST>`, `<INGEST_HOST>`, `<INGEST_DOMAIN>`) per request.
+- **Deep static RE companion (2026-12-05):** [`DEEP_STATIC_RE_2026_12_05.md`](DEEP_STATIC_RE_2026_12_05.md)
