@@ -1,18 +1,42 @@
 # dfp-redteam-threatmetrix — ThreatMetrix (LexisNexis Risk Solutions)
 
-Device-fingerprinting assessment of **ThreatMetrix** — the legacy
-industry-reference device-intel engine — as embedded inside a commercial fraud
-product's client bundle. Authorized, own-stack test deployment, read-only.
-**Also assessed live on aloyoga.com via Signifyd (2026-12-02).**
+ThreatMetrix ships **encrypted GET beacons** and a server-assessed `device_id` — the client wire is opaque by design, the inverse of Sift's plaintext image GET. So we broke the client obfuscation ourselves: all 47 string-table modules decoded, the beacon URL template and body XOR key recovered, and the `td_3F` encoder inverted (round-trip verified). The punchline: **the client is a reversible XOR — weaker than its reputation — but the server-side device graph is the strongest moat in the whole atlas.**
 
-Full detail: [THREATMETRIX_ASSESSMENT_2026_11_01.md](THREATMETRIX_ASSESSMENT_2026_11_01.md) ·
-[Live on Alo Yoga (2026-12-02)](TMX_ALOYOGA_LIVE_2026_12_02.md)
+This is an authorized, own-stack, read-only assessment of the TMX engine as embedded inside a commercial fraud product's client bundle, plus a **live read on aloyoga.com via Keyring** (2026-12-02).
+
+Full detail: [THREATMETRIX_ASSESSMENT_2026_11_01.md](THREATMETRIX_ASSESSMENT_2026_11_01.md) · [Client break](THREATMETRIX_BREAK_2026_11_01.md) · [Live on Alo Yoga (2026-12-02)](TMX_ALOYOGA_LIVE_2026_12_02.md)
 
 ---
 
-## What we observed (the shipped payload)
+## At a Glance
 
-**ThreatMetrix ships encrypted GET beacons** — not readable JSON:
+| | |
+|---|---|
+| **Read** | 🟢 own-stack (oracle-read full decrypted `profile_data`) · 🟡 live (structure + stable field names; value alphabet not fully inverted) |
+| **Tamper** | 🟢 own-stack (`td_3F` re-encode) · 🔴 live replay → **400** (server session binding) |
+| **Mint** | 🔴 `device_id` is server-assessed with graph history; client can't mint trusted identity |
+| **Verdict** | 🟡 own-stack `lie_count` 3→0 / anomalies→none; live replay rejected |
+| **Proof Model** | Encrypted GET beacons + `tmx_guid` (HttpOnly) identity cookie; `crypto_browser_id` = EC P-256 public key + `fuzzy_browser_id` server-side; `device_id` = server-assessed with graph history |
+| **Reviewed Grade** | 3 |
+| **Scope** | Own-stack test estate (embedded in a commercial fraud product) + live aloyoga.com via Keyring Shopify integration |
+| **Atlas** | [dfp-redteam-index](https://github.com/JWally/dfp-redteam-index) · [Device Identity dossier](https://github.com/JWally/dfp-redteam-index/blob/main/dossiers/02-device-identity-and-integrity.md) · [API shapes](https://github.com/JWally/dfp-redteam-index/blob/main/guides/INTEGRATION_AND_API_SHAPES.md) · [Quirks](https://github.com/JWally/dfp-redteam-index/blob/main/guides/QUIRKS_AND_NOVELTIES.md) · [Proof models](https://github.com/JWally/dfp-redteam-index/blob/main/guides/PROOF_MODELS_AND_CRYPTO.md) |
+
+---
+
+## How It Works & Integrates
+
+The engine rides inside the host product's `lite` sensor, loaded via its script tag:
+
+```
+script-tag → company_toolkit → o/loader.js → o/lite.js?sessionId=…&postUrl=…
+                  └── embeds the TMX engine: imgs.<fraudCDN>/ur1…d69.js (612,604 B)
+                        └── window.top.tmx_profiling_started → profiling
+```
+
+- The TMX engine is a single ~612 KB bundle loaded only when profiling is requested (`profile=true`, a fresh `sessionId`).
+- Entry point is the TMX convention (`tmx_profiling_started` / `tmx_profiling_complete`, `TMX_VER`), confirming this is the genuine ThreatMetrix client, just vendor-embedded.
+
+**The wire** — GET image/document beacons, not JSON POSTs:
 
 ```
 h.online-metrix.net/<rand>                         profiling start
@@ -22,9 +46,89 @@ w2txo5aa…alp.g.aa.online-metrix.net/<rand>         device-unique g.aa. subdoma
   sets: tmx_guid (HttpOnly, on the fraud CDN domain)
 ```
 
-The client wire is **opaque by design** (the inverse of Sift's plaintext
-image GET and SEON's reversible encoding). But the estate's **session-data
-oracle** returns the full **decrypted `profile_data`** per device:
+The query payload is a single large token (`?<16-hex>=<~180-char base64url>`) that decodes to high-entropy binary — **encrypted/obfuscated client-side, not readable at the boundary**. This is the legacy "send us the ciphertext, we decrypt server-side" model.
+
+**Server API shape.** The merchant backend calls the Session Query API (`session_id` + txn context) and gets back `review_status` (Pass/Challenge/Review/Reject), `risk_rating`, `reason_code[]`, `exact_id`, `fuzzy_device_id`, `device_first_seen`, and proxy/IP/TZ mismatch flags. What it **withholds**: the proprietary consortium graph edges and global cross-merchant links — only aggregate velocity/age/reason codes come back, by design (cross-merchant privacy). The client never sees a verdict oracle.
+
+---
+
+## How We Took It Apart
+
+**The chokepoint was the string table.** The sensor (612 KB, `td_`-obfuscated) protects every string with a two-step XOR:
+
+```js
+// td_1f constructor: arg = "\xNN..." hex bytes
+//   td_p = arg.substr(0, 32)              // first 32 bytes = XOR key
+//   td_Q = parse remaining 2-char groups as hex  // the ciphertext
+//   table = td_p[i%32] ^ td_Q[i]          // per-byte XOR
+```
+
+All 47 tables decrypt cleanly. Highlights — **the complete TMX wire vocabulary**:
+
+```
+Wire params:
+  &f= &af= &sxy= &dpr= &pl= &ph= &mt= &mn= &c= &z= &scd= &lh= &hh=
+  &jso= &jsb= &jsou= &jsbu= &jsmu= &nhc= &ndm= &nmtp= &tzd= &mathr=
+  &wglv= &wglr= &gl_h= &glh_h= &wii= &wei= &wi6= &wim= &wnid=
+  &batst= &medh= &bbv=3 &jac=1 &je= &rev= &rsh=1 &uah= &audh= &ssi= &uistl=
+  &sid_rnd= &sid_date= &sid_type= &sid_key= &sid_sig= &sifr=1/0 &jf= &ex3=…&ex6=
+
+SID signing scheme (matches oracle's crypto_browser_id = EC public key):
+  web:ecdsa ECDSA P-256  RSASSA-PKCS1-v1_5 SHA-256  web:rsa  jwk pubkey sigrnd nonce
+
+WASM exports: murmur3_*  (the fingerprint hasher runs in WebAssembly)
+Worker protocol: self.postMessage([self.TMX_VER, self.OK/FAILED])
+Canvas/WebGL probes: full shader sources + "Magenta 7px Arial",
+  "PapayaWhip 23px Arial", "DarkOrange", "Fuchsia", toDataURL tests
+WebRTC: internal_mdns / no_internal_data, turn transport=tcp/udp
+```
+
+**The beacon URL template** is itself stored in the string table. We decoded a full concrete example:
+
+```
+https://imgs.<fraudCDN>/TfSLIHGTPkJFKyuj?<16hex>=<opaque>&...oak946-<session>…
+```
+
+The XOR key `td_6l` for the body = **the session id string** (`oak946-<session-id>`).
+
+**The body obfuscator — `td_3F`, fully inverted:**
+
+```js
+td_3F = function(data, key):
+  DT = data.length + "&" + data
+  for each char c in DT:
+    v = c.charCodeAt(i) ^ (key.charCodeAt(i%len) & 10)   // only bit 0x08 of key!
+    out += hex(v)                                          // 2 hex chars per byte
+  // -> the wire value (then base64url'd)
+```
+
+**This is a reversible XOR encoding, not encryption.** The inverse:
+
+```
+decoded = [ b ^ (key[i%len] & 10) for each hex byte b ]
+payload = strip leading "N&" length prefix
+```
+
+Round-trip verified with `scripts/tmx-break.py`: `encode → decode → identical` for any payload + the recovered key. **What stayed opaque:** the `.g.aa` profile token's per-key value alphabet, and the exact server-side scoring of `lie_count`.
+
+---
+
+## Signals, Tells & Live Behavior
+
+**From the 612 KB engine:**
+
+| Class | Count | Notable signals |
+|---|---|---|
+| `navigator` | 109 | UA, appVersion, userAgentData (brands/platform/architecture), languages, hardwareConcurrency, deviceMemory, vendor, platform |
+| `screen` | 32 | width/height, avail, dpr, colorDepth, orientation |
+| `getContext` | 27 | canvas 2d/webgl context probes |
+| `storage` | 27 | localStorage/sessionStorage/indexedDB/quota probes |
+| `performance` | 42 | timing entries, navigation |
+| `webgl`/`fonts`/`audio`/`battery`/`RTCPeerConnection` | ~5-9 each | renderer, fonts, audio ctx, battery level/state, RTC/ICE |
+
+Nothing exotic — the classic TMX mix. What matters is *how much* is cross-checked server-side.
+
+**The oracle.** The test estate's session-data endpoint returns the full decrypted `profile_data` per `sessionId`:
 
 ```json
 {
@@ -41,7 +145,7 @@ oracle** returns the full **decrypted `profile_data`** per device:
 }
 ```
 
-## The differential — headless vs clean launch (the oracle in action)
+**The differential — headless vs clean launch (the oracle in action):**
 
 | Signal | Headless/automated | Clean-launch Chrome |
 |---|---|---|
@@ -49,40 +153,93 @@ oracle** returns the full **decrypted `profile_data`** per device:
 | `lie_count` | **3** | **0** |
 | `anomalies.MAJOR` | UA/appVersion/userAgentData scope mismatches | **none** |
 | `private_browsing_mode` | ENABLED (false positive) | DISABLED |
+| timezone offset | findable mismatch (offset 360 vs computed −360) | consistent |
 
-TMX detects headless by **cross-checking the browser's own story** (navigator
-scope mismatches, measured-vs-computed timezone) — not a `webdriver` flag. The
-launch signature decides; identity is server-assessed with history
-(`device_first_seen`, IP reputation).
+TMX detects headless by **cross-checking the browser's own story** (navigator scope mismatches, measured-vs-computed timezone) — not a `webdriver` flag. The launch signature decides; identity is server-assessed with history (`device_first_seen`, IP reputation). Two different environments → two different `device_id`s; the same environment across runs holds the same ID.
 
-## Status
+**Live on aloyoga.com (via Keyring).** The Keyring Shopify script-tag splits profiling into `'oak'` (Keyring's own) and `'tmx'` channels (`samplingRates: {tmx:1, oak:1}`), with `tmx.orgId` baked in. TMX org id on aloyoga = `w2txo5aa`; `session_id` is the Shopify checkout id from `/checkouts/(?:cn|co)/([^/]+)`. Full hop chain observed live (fresh per page load):
 
-- 🟢 Read payload: **client obfuscation fully broken** — 47-module string table decoded, beacon URL template + `td_6l` XOR key recovered, `td_3F` encoder inverted (round-trip verified); wire readable/mintable
-- 🟢 Tamper with payload: `td_3F` is a reversible XOR (key = session id) — encode any payload yourself
-- 🔴 Mint token: `device_id` is server-assessed with graph history; client can't mint trusted identity — the server-side device graph is the real moat
+```
+h.online-metrix.net/fp/tags?org_id=w2txo5aa&session_id=<sid>   → clear.png + check.js;<CIS3SID=…>
+h.online-metrix.net/<rand>                                     (125 KB obfuscated loader)
+h64.online-metrix.net/<rand>                                   (0-byte probe)
+w2txo5aa<46-hex>.g.aa.online-metrix.net/<rand>                 (200, on-org probe; tail hex rotates)
+```
 
-## Deep break (client obfuscation)
+Identity cookies set on the vendor CDN: `tmx_guid` (~60-char base64url) + `thx_guid` (32-hex), both on `<keyring-img-cdn>`. Final data exfil: an **invisible 1×1 PNG beacon** on the `.g.aa` org host + a ~400-char payload token on an `h.online-metrix.net` data-hop.
 
-`THREATMETRIX_BREAK_2026_11_01.md` — the full client-side break. We decoded
-all 47 string-table modules (wire params, WASM murmur3 exports, SID ECDSA
-signing scheme, worker protocol, canvas/WebGL shaders), recovered the beacon
-URL template and body XOR key, and inverted the `td_3F` encoder:
+The data-hop token (840 hex chars = 420 bytes, prefix `3c333c2c…` = `<3<,`) is a **hex-wrapped, XOR/rotate-obfuscated key=value profile**:
+
+```
+<3<,skdUrfd=vfpWlCAi8lO=og9eYHv<&{id]fc|m?1594:>9699&qin_|ypg?umj8eadqi,
+{knUkgy73859123;84052c0<<:io3f0809062:0i044:cg;n81:;05094:0026gi=;27e0i;
+81k?d01>28e80dc9=;9db:k>jg9lbd928=223240?5e:ed=306=hf00;…
+.yafUyie=90<50002…
+```
+
+Field names are stable across sessions (obfuscated but consistent): `skdUrfd` (rotates — timestamp), `fc|m`, `qin_|ypg`, `84052c0=io3f0809062:0i044:cg`, `81k`, `jg9lbd928`, `306=hf00`, `01c3`, `a465c`, `102cfj`, `yafUyie` (grows — device bits). Decode primitives recovered from the captured injector (`td_6f`, `td_3H`, `td_0D`, `td_4w` — extracted into `scripts/td5c-defs`).
+
+---
+
+## Quirks & Novelties
+
+- **Device-unique `g.aa.` subdomains.** The org subdomain (`w2txo5aa<46-hex>.g.aa.online-metrix.net`) rotates its tail hex per session — a per-device routing label baked into DNS, not the query string. Nice hygiene.
+- **`crypto_browser_id` is an EC public key.** P-256, base64 DER in the profile — a hardware-anchored-ish identity component minted per device, alongside the separate `fuzzy_browser_id`.
+- **SID signing with a server-delivered `CIS3SID`.** `web:ecdsa` / ECDSA P-256 / `RSASSA-PKCS1-v1_5 SHA-256` / JWK pubkey — the identity is session-bound to a server-issued token, which is exactly why live replay returns 400.
+- **WASM murmur3.** The fingerprint hasher runs in WebAssembly (`murmur3_*` exports) — a cheap way to keep the hashing logic out of plain JS.
+- **The `td_3F` key uses only bit `0x08`.** `key.charCodeAt(i%len) & 10` masks the session-id key down to a single bit per byte. It's a reversible XOR dressed up as encryption.
+- **Named canvas font probes.** `"Magenta 7px Arial"`, `"PapayaWhip 23px Arial"`, `"DarkOrange"`, `"Fuchsia"` — the classic font-render fingerprint, spelled out in the decoded table.
+- **`lie_count` as a quantified inconsistency score**, with `anomalies.MAJOR` naming the exact scope mismatch. It doesn't look for `webdriver`; it cross-checks the browser's own story.
+- **`timezone_data` carries both `offset` and `offset_computed`** (360 vs −360 in the headless run) — a measured-vs-computed spoof tell, not a client-reported value.
+- **`ip_address` splits `dns_ip` / `true_ip` / `client_ip`** — a proxy/hop classification surface that lights up when a proxy sits in front.
+- **`private_browsing_mode` false-positived on headless** (ENABLED) while clean-launch Chrome correctly read DISABLED — a reminder that incognito classifiers can be fooled by the launch environment.
+
+---
+
+## Strengths, Weaknesses & Builder Takeaway
+
+**Copy:**
+- Server-side device graph + first-seen history (`device_first_seen`, `ip_address_first_seen`) — the deepest moat in the atlas.
+- Scope-mismatch cross-checks: make UA / appVersion / userAgentData agree-or-disagree a first-class signal.
+- Measured-vs-computed timezone comparison instead of trusting the reported zone.
+- EC-key device identity (`crypto_browser_id`) alongside a fuzzy fingerprint.
+- Signed SID bound to a server-issued session (`CIS3SID`) — kills replay.
+
+**Avoid:**
+- Trusting a `td_3F`-style XOR as protection. It round-trips; any captured beacon is decodable and any payload encodable with the session key.
+- Assuming `webdriver` is a useful tell — TMX doesn't use it and neither should you.
+- Treating client obfuscation as the security boundary. TMX's real defense is server-side; the client is a speed bump.
+
+**The honest distinction:** TMX's client obfuscation is *weaker than its reputation* (a reversible XOR), but its server-side graph is the *strongest moat in the project* — the opposite trade-off from Sift (readable wire, server trusts client) or SEON (readable wire, client-minted session).
+
+---
+
+## Demo, Artifacts & Files
+
+**Repro:**
 
 ```
 wire = hex( (len(payload) + "&" + payload) XOR (key[i%len] & 10) ) → base64url
 ```
 
-Round-trip verified with `scripts/tmx-break.py`. **The client obfuscation is a
-reversible XOR — but the server-side device graph + signed SID is what keeps
-TMX strong.**
+Round-trip verified with `scripts/tmx-break.py`.
 
-## Files
+**Writeups:**
+- [THREATMETRIX_ASSESSMENT_2026_11_01.md](THREATMETRIX_ASSESSMENT_2026_11_01.md) — full assessment (oracle + differential)
+- [THREATMETRIX_BREAK_2026_11_01.md](THREATMETRIX_BREAK_2026_11_01.md) — the full client-side break
+- [TMX_ALOYOGA_LIVE_2026_12_02.md](TMX_ALOYOGA_LIVE_2026_12_02.md) — live on aloyoga.com via Keyring
 
-- `THREATMETRIX_ASSESSMENT_2026_11_01.md` — full writeup
+**Artifacts:**
 - `artifacts/tmx-sensor.js` — the embedded TMX engine (612 KB)
-- `artifacts/signifyd-oak-lite.js` — the host product's lite sensor
+- `artifacts/<keyring-host-lite-sensor>.js` — the host product's lite sensor
+- `artifacts/tables-readable.json` — all 47 decoded string tables
 - `artifacts/flow.json`, `capture.json`, `clean-profile.json` — oracle + wire captures
-- `scripts/tmx-oracle.mjs`, `tmx-wire-capture.mjs`, `tmx-clean-launch-diff.mjs` — repro scripts
 
-> Test-host / ingest names redacted as placeholders (`<TEST_HOST>`,
-> `<INGEST_HOST>`, `<INGEST_DOMAIN>`) per request.
+**Scripts:**
+- `scripts/tmx-break.py` — the string-table decoder + `td_3F` encode/decode round-trip proof
+- `scripts/tmx-oracle.mjs`, `tmx-wire-capture.mjs`, `tmx-clean-launch-diff.mjs` — repro scripts
+- `scripts/td5c-defs` — decode primitives (`td_6f`, `td_3H`, `td_0D`, `td_4w`) extracted from the live injector
+
+**Scope & caveats.** Own-stack oracle read is 🟢; **live aloyoga read is partial** (structure + field stability; value alphabet not fully inverted). Tamper on own stack was a local re-encode; **live tamper → not accepted (400)**. Mint is **not possible** (server issues `CIS3SID` + state). TMX is exercised here as embedded inside Keyring's Shopify integration — the `<keyring-img-cdn>` host is a Keyring CDN property, not a TMX component.
+
+> Test-host / ingest names redacted as placeholders (`<TEST_HOST>`, `<INGEST_HOST>`, `<INGEST_DOMAIN>`) per request.
